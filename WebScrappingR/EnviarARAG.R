@@ -1,30 +1,26 @@
 # Enviar información scrapeada a InsForge para que el RAG funcione con los datos de R
 #
 # Este script:
-#   1. Lee configuración de InsForge y OpenRouter desde variables de entorno
-#   2. Extrae texto de una página web (rvest, igual que los ejemplos del proyecto)
+#   1. Lee configuración de InsForge desde variables de entorno
+#   2. Extrae texto de páginas web (rvest)
 #   3. Divide el texto en fragmentos (chunks)
-#   4. Genera embeddings de cada fragmento con OpenRouter
-#   5. Inserta fragmentos + embeddings en la tabla `documentos` de InsForge (REST/PostgREST)
-#   6. Incluye una función de consulta (match_documentos) para recuperar contexto de RAG
+#   4. Envía fragmentos a la función edge /ingest de InsForge (genera embeddings + guarda en pgvector)
+#   5. Consulta RAG a través de la función edge /ask de InsForge
 #
-# Requisitos previos en el backend de InsForge (ejecutar una sola vez con insforge-cli):
-#   - Extensión pgvector habilitada
-#   - Tabla `documentos` con columna `embedding vector(1536)`
-#   - Función RPC `match_documentos(query_embedding, match_count, match_threshold)`
-#   - RLS y permisos otorgados a `anon`/`authenticated` sobre la tabla
+# Requisitos previos en el backend de InsForge (ejecutar una sola vez):
+#   - Funciones edge desplegadas: /ingest y /ask
+#   - Tabla `documentos` con pgvector accesible desde las funciones
 #
 # Variables de entorno necesarias:
 #   INSFORGE_URL        -> https://94e9iaup.us-east.insforge.app
 #   INSFORGE_ANON_KEY   -> anon key del proyecto (npx -y @insforge/cli secrets get ANON_KEY)
-#   OPENROUTER_API_KEY  -> clave de OpenRouter para embeddings
-#   OPENROUTER_EMBED_MODEL (opcional, default: openai/text-embedding-3-small, 1536 dims)
+#   (OPENROUTER_API_KEY ya no se usa aquí: /ingest genera los embeddings internamente)
 
 # ------------------------------------------------------------------
 # Paso 1: Instalar y cargar paquetes necesarios
 # ------------------------------------------------------------------
 # install.packages(c("httr2", "rvest", "dplyr", "jsonlite", "stringr", "readr"))
-library(httr2)      # peticiones HTTP a InsForge y OpenRouter
+library(httr2)      # peticiones HTTP a InsForge functions
 library(rvest)      # web scraping (igual que EjWebScrapping.R / EjEnlacesLosTiempos.R)
 library(dplyr)      # manipulación de datos con tuberías
 library(jsonlite)   # serialización JSON
@@ -34,8 +30,18 @@ library(readr)      # lectura de .env si existe
 # ------------------------------------------------------------------
 # Paso 2: Cargar configuración desde entorno o archivo .env
 # ------------------------------------------------------------------
+# Busca archivos tanto en el directorio actual como en WebScrappingR/
+localizar_archivo <- function(nombre) {
+  candidatos <- c(nombre, file.path("WebScrappingR", nombre))
+  encontrado <- candidatos[file.exists(candidatos)][1]
+  if (is.na(encontrado)) {
+    stop("No se encontró ", nombre, ". Ejecutá el script desde la raíz del proyecto o desde WebScrappingR/.")
+  }
+  encontrado
+}
+
 cargar_config <- function() {
-  env_file <- file.path(".env")
+  env_file <- localizar_archivo(".env")
   if (file.exists(env_file)) {
     lineas <- read_lines(env_file, skip_empty = TRUE)
     for (linea in lineas) {
@@ -50,44 +56,46 @@ cargar_config <- function() {
   }
 
   config <- list(
-    insforge_url     = Sys.getenv("INSFORGE_URL"),
-    insforge_anon_key = Sys.getenv("INSFORGE_ANON_KEY"),
-    openrouter_key   = Sys.getenv("OPENROUTER_API_KEY"),
-    embed_model      = Sys.getenv("OPENROUTER_EMBED_MODEL")
+    insforge_url = Sys.getenv("INSFORGE_URL"),
+    insforge_anon_key = Sys.getenv("INSFORGE_ANON_KEY")
   )
-  if (is.null(config$embed_model) || config$embed_model == "") {
-    config$embed_model <- "openai/text-embedding-3-small"
-  }
 
   faltantes <- names(config)[!nzchar(config)]
   if (length(faltantes) > 0) {
     stop("Faltan variables de entorno obligatorias: ", paste(faltantes, collapse = ", "),
-         "\nDefiní INSFORGE_URL, INSFORGE_ANON_KEY y OPENROUTER_API_KEY (en .env o entorno).")
+         "\nDefiní INSFORGE_URL y INSFORGE_ANON_KEY (en .env o entorno).")
   }
 
-  message("Config cargada: URL=", config$insforge_url, " | modelo embeddings=", config$embed_model)
+  message("Config cargada: URL=", config$insforge_url)
   invisible(config)
 }
 
 config <- cargar_config()
 
 # ------------------------------------------------------------------
-# Paso 3: Construir clientes HTTP base
+# Paso 3: Construir clientes HTTP base para las funciones edge
 # ------------------------------------------------------------------
-insforge_base <- request(config$insforge_url) %>%
-  req_url_path("rest/v1") %>%
-  req_headers(
-    apikey = config$insforge_anon_key,
-    Authorization = paste("Bearer", config$insforge_anon_key),
-    `Content-Type` = "application/json",
-    Accept = "application/json"
-  )
+# URLs de las funciones edge (según las proporcionadas y el patron del frontend)
+# api.ts usa: ${BASE_URL}/functions/${path}  ->  https://94e9iaup.us-east.insforge.app/functions/ingest
+ingest_url_candidates <- c(
+  "https://94e9iaup.function2.insforge.app/ingest",
+  "https://94e9iaup.us-east.insforge.app/functions/ingest"
+)
+ask_url_candidates <- c(
+  "https://94e9iaup.function2.insforge.app/ask",
+  "https://94e9iaup.us-east.insforge.app/functions/ask"
+)
 
-openrouter_base <- request("https://openrouter.ai/api/v1") %>%
-  req_headers(
-    Authorization = paste("Bearer", config$openrouter_key),
-    `Content-Type` = "application/json"
-  )
+headers_base <- list(
+  `Content-Type` = "application/json"
+)
+
+# Agregar Authorization si hay anon key disponible y no es placeholder
+if (nzchar(config$insforge_anon_key) && config$insforge_anon_key != "TU_ANON_KEY_AQUI") {
+  headers_base$Authorization <- paste("Bearer", config$insforge_anon_key)
+} else {
+  warning("INSFORGE_ANON_KEY no esta configurada (todavia es el placeholder). Las funciones pueden rechazar la peticion.")
+}
 
 # ------------------------------------------------------------------
 # Paso 4: Función para extraer texto de una página web
@@ -141,139 +149,171 @@ dividir_en_chunks <- function(texto, tamano = 800, solapamiento = 150) {
 }
 
 # ------------------------------------------------------------------
-# Paso 6: Generar embeddings con OpenRouter (uno o varios textos)
+# Paso 6: Enviar documentos a la función edge /ingest de InsForge
 # ------------------------------------------------------------------
-generar_embeddings <- function(textos, modelo = config$embed_model) {
-  if (length(textos) == 0) return(list())
-
-  cuerpo <- list(
-    model = modelo,
-    input = as.list(textos),
-    encoding_format = "float"
-  )
-
-  resp <- tryCatch({
-    req <- openrouter_base %>%
-      req_url_path("embeddings") %>%
-      req_body_json(cuerpo) %>%
-      req_timeout(120)
-    req_perform(req)
-  }, error = function(e) stop("Error llamando a OpenRouter embeddings: ", e$message))
-
-  if (resp_status(resp) >= 400) {
-    stop("OpenRouter respondió ", resp_status(resp), ": ", resp_body_string(resp))
-  }
-
-  body <- resp_body_json(resp)
-  datos <- body$data
-  embeddings <- lapply(datos, function(d) d$embedding)
-  nombres <- vapply(datos, function(d) d$index, integer(1))
-  names(embeddings) <- as.character(nombres)
-  embeddings[order(as.integer(names(embeddings)))]
-}
-
-# ------------------------------------------------------------------
-# Paso 7: Insertar documentos + embeddings en InsForge (tabla `documentos`)
-# ------------------------------------------------------------------
-insertar_documentos <- function(df_documentos, tabla = "documentos") {
-  if (nrow(df_documentos) == 0) {
-    warning("No hay documentos para insertar.")
+# /ingest espera: { documents: [{ text: string, source: string }] }
+# Respuesta: { ok: boolean, results: [{source, ok, chunks?, inserted?, error?}], ... }
+ingestar_documentos <- function(documentos, urls_ingest = ingest_url_candidates, headers = headers_base) {
+  if (length(documentos) == 0) {
+    warning("No hay documentos para ingestar.")
     return(invisible(NULL))
   }
 
-  filas <- lapply(seq_len(nrow(df_documentos)), function(i) {
-    fila <- df_documentos[i, , drop = FALSE]
+  # documentos es un data.frame con columnas: text (text) y source (source)
+  docs_list <- lapply(seq_len(nrow(documentos)), function(i) {
     list(
-      contenido = fila$contenido[[1]],
-      embedding = fila$embedding[[1]],
-      source_url = fila$url[[1]],
-      chunk_index = as.integer(fila$chunk_index[[1]]),
-      embed_model = config$embed_model,
-      created_at = format(fila$extraido_en[[1]], "%Y-%m-%dT%H:%M:%S%z")
+      text = documentos$text[[i]],
+      source = documentos$source[[i]]
     )
   })
 
-  cuerpo <- toJSON(filas, auto_unbox = TRUE, null = "null")
+  cuerpo <- list(documents = docs_list)
+  ultimo_error <- NULL
 
-  resp <- tryCatch({
-    req <- insforge_base %>%
-      req_url_path(tabla) %>%
-      req_body_raw(cuerpo, type = "application/json") %>%
-      req_headers(Prefer = "return=representation") %>%
-      req_timeout(120)
-    req_perform(req)
-  }, error = function(e) stop("Error insertando en InsForge: ", e$message))
+  for (url_ingest in urls_ingest) {
+    message("Probando URL: ", url_ingest)
+    resp <- tryCatch({
+      req <- request(url_ingest) %>%
+        req_method("POST") %>%
+        req_headers(!!!headers) %>%
+        req_body_json(cuerpo) %>%
+        req_timeout(120)
+      req_perform(req)
+    }, error = function(e) {
+      ultimo_error <<- conditionMessage(e)
+      NULL
+    })
 
-  if (resp_status(resp) >= 400) {
-    stop("InsForge respondió ", resp_status(resp), ": ", resp_body_string(resp))
+    if (is.null(resp)) next
+
+    if (resp_status(resp) >= 400) {
+      cuerpo_error <- tryCatch(resp_body_string(resp), error = function(e) "<no se pudo leer el body>")
+      ultimo_error <<- paste("HTTP", resp_status(resp), ":", cuerpo_error)
+      message("URL fallo (", resp_status(resp), "): ", cuerpo_error)
+      next
+    }
+
+    resultado <- resp_body_json(resp)
+    exitos <- Filter(function(r) isTRUE(r$ok), resultado$results)
+    fallidos <- Filter(function(r) !isTRUE(r$ok), resultado$results)
+    message(
+      "Ingesta completada en ", url_ingest, ": ",
+      length(exitos), " documento(s) OK, ",
+      length(fallidos), " con error."
+    )
+    if (length(fallidos) > 0) {
+      for (fallido in fallidos) {
+        warning("No se pudo indexar ", fallido$source, ": ",
+                fallido$error %||% "error desconocido", call. = FALSE)
+      }
+    }
+    return(invisible(resultado))
   }
 
-  message("Insertados ", nrow(df_documentos), " fragmentos en la tabla '", tabla, "'.")
-  invisible(resp_body_json(resp))
-}
-
-# ------------------------------------------------------------------
-# Paso 8: Función de consulta RAG (recuperar contexto con match_documentos)
-# ------------------------------------------------------------------
-buscar_contexto <- function(pregunta, tabla_rpc = "match_documentos", match_count = 5, match_threshold = 0.78) {
-  emb <- generar_embeddings(pregunta, config$embed_model)
-  query_embedding <- emb[[1]]
-
-  cuerpo <- list(
-    query_embedding = query_embedding,
-    match_count = match_count,
-    match_threshold = match_threshold
-  )
-
-  resp <- tryCatch({
-    req <- insforge_base %>%
-      req_url_path("rpc", tabla_rpc) %>%
-      req_body_json(cuerpo) %>%
-      req_timeout(120)
-    req_perform(req)
-  }, error = function(e) stop("Error consultando match_documentos: ", e$message))
-
-  if (resp_status(resp) >= 400) {
-    stop("InsForge respondió ", resp_status(resp), ": ", resp_body_string(resp))
-  }
-
-  docs <- resp_body_json(resp)
-  if (length(docs) == 0) return(character(0))
-
-  vapply(docs, function(d) d$contenido %||% d$content %||% "", character(1))
+  stop("Todos los URLs de /ingest fallaron. Ultimo error: ", ultimo_error)
 }
 
 `%||%` <- function(a, b) if (!is.null(a) && length(a) > 0 && !all(is.na(a))) a else b
 
 # ------------------------------------------------------------------
-# Paso 9: Ejemplo de uso completo (ejecutar al correr el script)
+# Paso 7: Hacer una pregunta RAG a través de la función edge /ask
+# ------------------------------------------------------------------
+# /ask espera: { question: string }
+# Respuesta: { answer: string, sources: [{id, source, chunk_index, similarity, content}], model: string }
+hacer_pregunta_rag <- function(pregunta, urls_ask = ask_url_candidates, headers = headers_base) {
+  cuerpo <- list(question = pregunta)
+  ultimo_error <- NULL
+
+  for (url_ask in urls_ask) {
+    message("Probando URL: ", url_ask)
+    resp <- tryCatch({
+      req <- request(url_ask) %>%
+        req_method("POST") %>%
+        req_headers(!!!headers) %>%
+        req_body_json(cuerpo) %>%
+        req_timeout(120)
+      req_perform(req)
+    }, error = function(e) {
+      ultimo_error <<- conditionMessage(e)
+      NULL
+    })
+
+    if (is.null(resp)) next
+
+    if (resp_status(resp) >= 400) {
+      cuerpo_error <- tryCatch(resp_body_string(resp), error = function(e) "<no se pudo leer el body>")
+      ultimo_error <<- paste("HTTP", resp_status(resp), ":", cuerpo_error)
+      message("URL fallo (", resp_status(resp), "): ", cuerpo_error)
+      next
+    }
+
+    return(resp_body_json(resp))
+  }
+
+  stop("Todos los URLs de /ask fallaron. Ultimo error: ", ultimo_error)
+}
+
+# ------------------------------------------------------------------
+# Paso 8: Ejemplo de uso completo (ejecutar al correr el script)
 # ------------------------------------------------------------------
 if (sys.nframe() == 0) {
-  url_objetivo <- "https://www.lostiempos.com/actualidad/pais"
+  # Cargar resultados del scraping de Los Tiempos (temporal, se centralizara luego)
+  source(localizar_archivo("ScrappingLosTiempos.R"))
 
-  datos <- extraer_texto_pagina(url_objetivo)
+  if (!exists("resultados") || nrow(resultados) == 0) {
+    stop("No se obtuvieron resultados de ScrappingLosTiempos.R")
+  }
+  if (!"url" %in% names(resultados)) {
+    stop("ScrappingLosTiempos.R debe devolver una columna 'url' por articulo.")
+  }
 
-  chunks <- dividir_en_chunks(datos$contenido[[1]], tamano = 800, solapamiento = 150)
-
-  message("Generando embeddings para ", length(chunks), " fragmentos...")
-  embeddings <- generar_embeddings(chunks)
-
-  df_insert <- tibble::tibble(
-    url = datos$url[[1]],
-    contenido = chunks,
-    embedding = embeddings,
-    chunk_index = seq_along(chunks) - 1L,
-    extraido_en = datos$extraido_en[[1]]
+  # Preparar documentos para ingestar (uno por articulo, source = URL del articulo)
+  documentos <- data.frame(
+    text = resultados$texto_completo,
+    source = resultados$url,
+    stringsAsFactors = FALSE
   )
 
-  insertar_documentos(df_insert, tabla = "documentos")
+  # Filtrar documentos vacios y duplicados
+  documentos <- documentos[nzchar(documentos$text) & nzchar(documentos$source), , drop = FALSE]
+  documentos <- documentos[!duplicated(documentos$source), , drop = FALSE]
+
+  # Permite limitar la ingesta para pruebas: RAG_MAX_ARTICULOS=3
+  limite <- suppressWarnings(as.integer(Sys.getenv("RAG_MAX_ARTICULOS")))
+  if (!is.na(limite) && limite > 0) {
+    documentos <- head(documentos, limite)
+  }
+
+  if (nrow(documentos) == 0) {
+    stop("No hay documentos con texto para ingestar.")
+  }
+
+  # El backend acepta como maximo 20 documentos por request
+  tamano_lote <- 20
+  for (inicio in seq(1, nrow(documentos), by = tamano_lote)) {
+    fin <- min(inicio + tamano_lote - 1, nrow(documentos))
+    lote <- documentos[inicio:fin, , drop = FALSE]
+    message("Ingestando lote ", ceiling(inicio / tamano_lote), " (",
+            nrow(lote), " documentos)...")
+    ingestar_documentos(lote)
+  }
+
+  message("Total ingestado: ", nrow(documentos), " documentos.")
 
   # Ejemplo de consulta RAG
-  contexto <- buscar_contexto("¿Cuáles son las noticias principales del país?")
-  if (length(contexto) > 0) {
-    message("\nContexto recuperado para RAG:\n", paste(contexto, collapse = "\n\n---\n\n"))
+  message("\nConsultando RAG con /ask...")
+  respuesta <- hacer_pregunta_rag("¿Cuáles son las noticias principales del país?")
+
+  cat("\n--- Respuesta RAG ---\n")
+  cat(respuesta$answer, "\n")
+  cat("\n--- Fuentes ---\n")
+  if (!is.null(respuesta$sources) && length(respuesta$sources) > 0) {
+    for (s in respuesta$sources) {
+      cat("- [", round(s$similarity, 3), "] ", s$source, " (chunk ", s$chunk_index, "): ",
+          substr(s$content, 1, 200), "...\n", sep = "")
+    }
   } else {
-    message("\nNo se recuperó contexto relevante.")
+    cat("(sin fuentes)\n")
   }
 
   message("\nProceso finalizado. Los datos ya están en InsForge para el RAG.")

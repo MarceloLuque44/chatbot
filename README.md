@@ -1,108 +1,250 @@
-# RAG con InsForge (CHATBOTnoticias)
+# RAG con InsForge (CHATBOTnoticias) — Scripts R
 
-Sistema RAG mínimo sobre InsForge: pgvector + dos edge functions (`ingest` y `ask`) que usan
-`openai/text-embedding-3-small` para embeddings y `openai/gpt-4o-mini` para responder.
+Sistema RAG mínimo sobre InsForge (pgvector + edge functions `ingest` y `ask`) con scripts en **R** para hacer web scraping de [Los Tiempos](https://www.lostiempos.com/) y enviar los datos al backend para que el RAG pueda responder preguntas sobre ellos.
 
-## Componentes
+## Arquitectura del proyecto
 
-| Pieza | Detalle |
-| --- | --- |
-| Proyecto | `CHATBOTnoticias` (`4569aaaf-3577-4724-b755-490fa1eeb90e`), región `us-east` |
-| Tabla | `public.documents` (`id`, `content`, `source`, `chunk_index`, `embedding vector(1536)`, `embedding_model`, `created_at`) |
-| Búsqueda | RPC `public.match_documents(query_embedding, match_count, match_threshold)` → `id, content, source, chunk_index, similarity` |
-| Índice | HNSW `documents_embedding_hnsw_idx` (`vector_cosine_ops`) |
-| Ingesta | `functions/ingest.ts` |
-| Preguntas | `functions/ask.ts` |
-| Migración | `migrations/20261103192245_rag-documents.sql` |
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         BACKEND (InsForge / Postgres)                       │
+│  ┌─────────────┐    ┌─────────────────────────────────────────────────┐   │
+│  │  public.    │    │  Funciones Edge                                 │   │
+│  │  documents  │    │  ┌──────────────┐  ┌─────────────────────────┐  │   │
+│  │             │    │  │ /ingest      │  │ /ask                    │  │   │
+│  │ id, content │    │  │ POST JSON    │  │ POST JSON               │  │   │
+│  │ source      │    │  │ { documents: │  │ { question: string }    │  │   │
+│  │ chunk_index │    │  │    [{text,   │  │ → devuelve answer +     │  │   │
+│  │ embedding   │    │  │     source} ]│  │   sources               │  │   │
+│  │ vector(1536)│    │  └──────────────┘  └─────────────────────────┘  │   │
+│  │ embedding_model│  │      │                   │                     │   │
+│  │ created_at  │    │      ▼                   ▼                     │   │
+│  └─────────────┘    │  pgvector         RPC match_documents          │   │
+│        ▲            │  (embeddings)    (semantic search)             │   │
+│        │            └─────────────────────────────────────────────────┘   │
+│  InsForge / REST   │                                                      │   │
+│  (PostgREST)       └───────────────────────────────────────────────────────┘
+└─────────────────────────────────────────────────────────────────────────────┘
+        ▲
+        │ HTTP POST (R / httr2)
+        │
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         FRONTEND / SCRIPTS R                                │
+│                                                                             │
+│  ScrappingLosTiempos.R          EnviarARAG.R                                │
+│  ┌─────────────────┐            ┌─────────────────────────────────┐        │
+│  │ obtener_enlaces │            │ cargar_config                   │        │
+│  │ limpiar_enlaces │            │ extraer_texto_pagina            │        │
+│  │ obtener_parrafos│            │ dividir_en_chunks               │        │
+│  │ unir_parrafos   │            │ ingestar_documentos  → /ingest  │        │
+│  │ obtener_articulos│           │ hacer_pregunta_rag   → /ask     │        │
+│  │ _pagina         │            └─────────────────────────────────┘        │
+│  └─────────────────┘                                                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
 
-Los chunks usan ~375 palabras (≈500 tokens) con 60 palabras de solape (~80 tokens).
+## Flujo de procesamiento de datos (Mermaid)
 
-## Endpoints desplegados
+### Flujo completo: scraping → ingest → consulta RAG
 
-- Ingesta: `https://94e9iaup.us-east.insforge.app/functions/ingest`
-- Preguntas: `https://94e9iaup.us-east.insforge.app/functions/ask`
+```mermaid
+flowchart TD
+    A[Inicio: ejecutar EnviarARAG.R] --> B[Cargar .env: INSFORGE_URL, INSFORGE_ANON_KEY]
+    B --> C[source('ScrappingLosTiempos.R')]
+    C --> D[obtener_enlaces('https://www.lostiempos.com/actualidad/pais')]
+    D --> E[limpiar_enlaces: filtra texto > 60 chars, quita # y vacíos]
+    E --> F[obtener_articulos_pagina: recorre cada artículo]
+    F --> G[obtener_parrafos: extrae <p> de cada artículo]
+    G --> H[unir_parrafos: texto completo por artículo]
+    H --> I{resultados vacíos?}
+    I -->|Sí| J[Error: no hay documentos]
+    I -->|No| K[Crear data.frame: text, source]
+    K --> L[dividir_en_chunks: 800 chars, solapamiento 150]
+    L --> M[ingestar_documentos → POST /ingest]
+    M --> N[InsForge genera embeddings con OpenRouter]
+    N --> O[Guarda en pgvector: tabla documents]
+    O --> P[hacer_pregunta_rag → POST /ask]
+    P --> Q[InsForge busca chunks similares con match_documents]
+    Q --> R[Devuelve answer + sources]
+    R --> S[Imprimir respuesta y fuentes en consola R]
+    S --> T[Fin]
+
+    style A fill:#e1f5e1,stroke:#333
+    style J fill:#ffcccc,stroke:#333
+    style T fill:#e1f5e1,stroke:#333
+    style M fill:#fff4dd,stroke:#333
+    style P fill:#fff4dd,stroke:#333
+```
+
+### Detalle de la función edge `/ingest`
+
+```mermaid
+flowchart LR
+    A[R envía POST /ingest] --> B[Body: { documents: [{text, source}] }]
+    B --> C[InsForge /ingest]
+    C --> D[Divide texto en chunks ~375 palabras]
+    D --> E[OpenRouter: text-embedding-3-small (1536 dims)]
+    E --> F[Guarda vectores en pgvector]
+    F --> G[Respuesta: {ok, chunks, inserted, embedding_model}]
+    G --> A
+```
+
+### Detalle de la función edge `/ask`
+
+```mermaid
+flowchart LR
+    A[R envía POST /ask] --> B[Body: { question: string }]
+    B --> C[InsForge /ask]
+    C --> D[OpenRouter: embeddings de la pregunta]
+    D --> E[RPC match_documents: búsqueda semántica en pgvector]
+    E --> F[Recupera chunks más similares]
+    F --> G[OpenRouter: gpt-4o-mini responde con contexto]
+    G --> H[Respuesta: {answer, sources[], model}]
+    H --> A
+```
+
+## Scripts de R
+
+### 1. `ScrappingLosTiempos.R`
+
+Extrae artículos de la sección **actualidad/pais** de Los Tiempos.
+
+| Función | Qué hace |
+|---------|----------|
+| `obtener_enlaces(url)` | Extrae todos los enlaces `<a>` de una página (texto + href) |
+| `limpiar_enlaces(df, min_caracteres)` | Filtra enlaces vacíos, anclas `#` y texto corto (< 40 chars por defecto) |
+| `obtener_parrafos(url)` | Extrae todos los elementos `<p>` de una URL |
+| `unir_parrafos(df_parrafos, separador)` | Une párrafos en un solo texto |
+| `obtener_articulos_pagina(url_listado)` | Recorre una página de listado y devuelve `data.frame(titulo, texto_completo)` |
+
+La variable `resultados` contiene los artículos listos para ingestar.
+
+### 2. `EnviarARAG.R`
+
+Toma los artículos scrapeados y los envía a InsForge para el RAG.
+
+| Función | Qué hace |
+|---------|----------|
+| `cargar_config()` | Lee `INSFORGE_URL` y `INSFORGE_ANON_KEY` desde `.env` o entorno |
+| `extraer_texto_pagina(url, selectores)` | Extrae texto de una página web con selectores CSS |
+| `dividir_en_chunks(texto, tamano, solapamiento)` | Divide texto en fragmentos con solapamiento |
+| `ingestar_documentos(documentos)` | Envía `{ documents: [{text, source}] }` a `POST /ingest` |
+| `hacer_pregunta_rag(pregunta)` | Envía `{ question }` a `POST /ask` y devuelve respuesta + fuentes |
+
+## Endpoints de InsForge usados
+
+| Función | URL | Método | Body |
+|---------|-----|--------|------|
+| Ingesta | `https://94e9iaup.us-east.insforge.app/functions/ingest` | POST | `{ documents: [{ text, source }] }` |
+| Preguntas | `https://94e9iaup.us-east.insforge.app/functions/ask` | POST | `{ question: string }` |
 
 Alias directo de funciones: `https://94e9iaup.function2.insforge.app/<slug>`.
 
-### Ingesta
+## Configuración
+
+### 1. Clonar / abrir el proyecto
 
 ```bash
-curl -X POST "https://94e9iaup.us-east.insforge.app/functions/ingest" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "Texto completo del documento...",
-    "source": "informe-rio-verde"
-  }'
+# Abrir en RStudio: WebScrappingR.Rproj
+# O trabajar desde la carpeta WebScrappingR/
 ```
 
-Respuesta:
+### 2. Variables de entorno (`.env`)
 
-```json
-{ "ok": true, "source": "informe-rio-verde", "chunks": 2, "inserted": 2,
-  "embedding_model": "openai/text-embedding-3-small", "replaced": true }
+Crear `WebScrappingR/.env` con:
+
+```ini
+INSFORGE_URL=https://94e9iaup.us-east.insforge.app
+INSFORGE_ANON_KEY=anon_<tu-clave-aqui>
+OPENROUTER_API_KEY=sk-or-<tu-clave-openrouter>
+OPENROUTER_EMBED_MODEL=openai/text-embedding-3-small
 ```
 
-`source` es opcional (por defecto `manual`). `replace` es `true` por defecto: reingestar el
-mismo `source` borra los chunks anteriores. Enviar `"replace": false` para añadir sin borrar.
-
-### Preguntas
+Obtener la clave anon:
 
 ```bash
-curl -X POST "https://94e9iaup.us-east.insforge.app/functions/ask" \
-  -H "Content-Type: application/json" \
-  -d '{ "question": "¿Cuál es el presupuesto del programa Río Verde?" }'
+npx -y @insforge/cli secrets get ANON_KEY
 ```
 
-Respuesta:
+> ⚠️ Nunca commitear `.env`. Agregalo a `.gitignore`.
 
-```json
-{
-  "answer": "El presupuesto total es de 48 millones de dólares.",
-  "sources": [
-    { "id": 3, "source": "informe-rio-verde", "chunk_index": 0,
-      "similarity": 0.7649, "content": "..." }
-  ],
-  "model": "openai/gpt-4o-mini"
-}
+### 3. Paquetes de R necesarios
+
+```r
+install.packages(c("httr2", "rvest", "dplyr", "jsonlite", "stringr", "readr"))
 ```
 
-Si la respuesta no está en los documentos, `answer` es
-`"no tengo esa información en mis documentos."`.
+### 4. Backend (una sola vez)
 
-## Interfaz de chat
-
-La UI (React + Vite) está conectada directamente a las dos funciones, sin datos de ejemplo:
-
-- Adjunta **varios archivos a la vez** con el botón `+` o arrastrándolos al composer.
-- Formatos: PDF, DOCX, TXT, MD, CSV, JSON, HTML, XML, YAML y LOG (máx. 20 MB por archivo).
-- El texto se extrae en el navegador (pdfjs para PDF, mammoth para DOCX) y se envía a `ingest` usando el nombre del archivo como `source`.
-- Cada archivo muestra su progreso: en espera, indexando, fragmentos generados o error.
-- Si escribes una pregunta junto con los archivos, primero se indexan y luego se consulta `ask`.
-- Las respuestas muestran las **fuentes** recuperadas con su score y fragmento.
-- El historial de conversaciones se guarda en `localStorage`; incluye buscador y eliminación.
-- No hay conversaciones, mensajes ni sugerencias precargadas.
-
-Configura el backend con `VITE_INSFORGE_URL` (por defecto la URL del proyecto):
-
-```bash
-copy .env.example .env.local
-npm install
-npm run dev
-```
-
-## Proveedor de IA
-
-El proyecto está en plan `free`, donde el Model Gateway de InsForge no está disponible.
-Las funciones usan la clave de OpenRouter guardada como secreto de backend `OPENROUTER_API_KEY`
-y la variable opcional `OPENROUTER_BASE_URL` (por defecto `https://openrouter.ai/api/v1`).
-`RAG_CHAT_MODEL` permite cambiar el modelo de chat sin redeployar.
-
-Al pasar a un plan pago, se puede apuntar `OPENROUTER_BASE_URL` al gateway de InsForge.
-
-## Reproducir
+Desplegar las funciones edge y migrar la base de datos:
 
 ```bash
 npx -y @insforge/cli db migrations up --all
 npx -y @insforge/cli functions deploy ingest --file functions/ingest.ts
 npx -y @insforge/cli functions deploy ask --file functions/ask.ts
+```
+
+## Uso
+
+### Ejecutar el flujo completo
+
+Desde RStudio o consola R, dentro de `WebScrappingR/`:
+
+```r
+source("EnviarARAG.R")
+```
+
+Esto hará:
+1. Cargar configuración desde `.env`
+2. Ejecutar `ScrappingLosTiempos.R` para obtener `resultados`
+3. Dividir cada artículo en chunks
+4. Enviar a `POST /ingest` (InsForge genera embeddings y guarda en pgvector)
+5. Hacer una pregunta de ejemplo a `POST /ask`
+6. Imprimir la respuesta y las fuentes en consola
+
+### Usar solo el scraping
+
+```r
+source("ScrappingLosTiempos.R")
+# La variable 'resultados' tiene data.frame(titulo, texto_completo)
+head(resultados)
+```
+
+### Usar solo el envío a RAG
+
+```r
+source("EnviarARAG.R")
+# El bloque if (sys.nframe() == 0) se ejecuta automáticamente
+```
+
+## Estructura de archivos
+
+```
+WebScrappingR/
+├── .env                    # Variables de entorno (no commitear)
+├── .gitignore
+├── EnviarARAG.R            # Script principal: envía datos a InsForge RAG
+├── ScrappingLosTiempos.R   # Web scraping de Los Tiempos
+├── EjWebScrapping.R        # Ejemplo básico de scraping con rvest
+├── EjWebCrawling.R         # Ejemplo básico de crawling con rvest
+├── EjEnlacesLosTiempos.R   # Ejemplo: extraer enlaces de Los Tiempos
+└── WebScrappingR.Rproj     # Proyecto de RStudio
+```
+
+## Notas importantes
+
+- **`INSFORGE_ANON_KEY`**: Debe ser la clave real del proyecto InsForge, no el placeholder. Obtenerla con `npx -y @insforge/cli secrets get ANON_KEY`.
+- **Embeddings**: La función edge `/ingest` genera los embeddings internamente usando OpenRouter (`text-embedding-3-small`, 1536 dimensiones). No necesitas enviar embeddings desde R.
+- **Chunks**: El texto se divide en fragmentos de ~800 caracteres con 150 de solapamiento antes de enviar a `/ingest`.
+- **Reemplazo de fuente**: Reingestar el mismo `source` borra los chunks anteriores y los vuelve a insertar.
+- **Plan gratuito**: En el plan free de InsForge, el Model Gateway no está disponible; las funciones usan la clave de OpenRouter guardada como secreto de backend.
+
+## Ejemplo de respuesta del RAG
+
+```text
+--- Respuesta RAG ---
+El presidente anunció nuevas medidas para el sector productivo...
+
+--- Fuentes ---
+- [0.765] https://www.lostiempos.com/actualidad/pais/... (chunk 0): El gobierno ...
+- [0.712] https://www.lostiempos.com/actualidad/pais/... (chunk 1): Otra noticia ...
 ```

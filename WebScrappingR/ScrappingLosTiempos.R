@@ -147,10 +147,15 @@ obtener_articulos_pagina <- function(url_listado) {
     filter(grepl("/actualidad/", href))
   enlaces_articulos <- limpiar_enlaces(enlaces_articulos)
 
+  # Evitar procesar dos veces el mismo articulo
+  enlaces_articulos <- enlaces_articulos %>%
+    distinct(href, .keep_all = TRUE)
+
   # Preparar data frame de resultados
   resultados <- data.frame(
     titulo = character(),
     texto_completo = character(),
+    url = character(),
     stringsAsFactors = FALSE
   )
 
@@ -181,6 +186,7 @@ obtener_articulos_pagina <- function(url_listado) {
     resultados <- rbind(resultados, data.frame(
       titulo = titulo,
       texto_completo = texto_completo,
+      url = url_articulo,
       stringsAsFactors = FALSE
     ))
 
@@ -196,7 +202,8 @@ obtener_articulos_pagina <- function(url_listado) {
 # ------------------------------------------------------------------
 url_pagina1 <- "https://www.lostiempos.com/actualidad/pais?page=1"
 
-articulos <- obtener_articulos_pagina(url_pagina1)
+resultados <- obtener_articulos_pagina(url_pagina1)
+articulos <- resultados
 
 cat("\n--- Resumen de articulos obtenidos ---\n")
 cat("Total de articulos:", nrow(articulos), "\n")
