@@ -60,3 +60,14 @@ titulos <- pagina %>%
   html_text()               # extrae el texto de cada elemento
 
 print(titulos)  # muestra los títulos extraídos
+
+# ------------------------------------------------------------------
+# Contenido de las variables tras ejecutar el script
+# ------------------------------------------------------------------
+# url: "https://es.wikipedia.org/wiki/Panthera_tigris"  (último valor asignado; las URLs anteriores se sobrescriben)
+# pagina: documento HTML parseado de la página del tigre en Wikipedia (es.wikipedia.org/wiki/Panthera_tigris)
+# tablas: lista de data.frames con todas las tablas HTML extraídas de la página
+# tabla_interes: tibble 28 x 3 con la taxonomía del tigre (Dominio: Eukaryota, Reino: Animalia,
+#                 Filo: Chordata, Estado de conservación: En peligro (UICN 3.1), etc.)
+# titulos: vector de caracter con el texto del elemento <h1>: "Panthera tigris"
+

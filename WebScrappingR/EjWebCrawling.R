@@ -48,3 +48,16 @@ enlaces_df <- data.frame(enlaces = enlaces)
 enlaces_df %>%
   head() %>%     # primeras 6 filas
   print()        # imprime el resultado
+
+# ------------------------------------------------------------------
+# Contenido de las variables tras ejecutar el script
+# ------------------------------------------------------------------
+# url: "https://es.wikipedia.org/wiki/Wikipedia:Portada"  (portada de Wikipedia en español)
+# pagina: documento HTML parseado de la portada de Wikipedia
+# enlaces: vector de caracter con ~357 URLs extraídas de todos los elementos <a>
+#          (incluye enlaces internos /wiki/..., externos https://..., y referencias ancla #)
+# tablas: lista de data.frames con las tablas HTML de la portada
+# tabla_interes: tibble 5 x 6 con los proyectos hermanos de Wikipedia
+#                (Wikimedia Commons, Wikcionario, Wikilibros, Wikispecies, etc.)
+# enlaces_df: data.frame con una columna "enlaces" que contiene las URLs extraídas
+
