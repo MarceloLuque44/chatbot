@@ -45,7 +45,7 @@ cargar_config <- function() {
       clave <- str_trim(partes[1])
       valor <- str_trim(partes[2])
       valor <- gsub('^"|"$', "", valor)
-      if (Sys.getenv(clave) == "") Sys.setenv(!!clave := valor)
+      if (Sys.getenv(clave) == "") do.call(Sys.setenv, setNames(list(valor), clave))
     }
   }
 
