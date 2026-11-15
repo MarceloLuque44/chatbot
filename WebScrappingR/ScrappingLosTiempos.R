@@ -81,6 +81,21 @@ obtener_parrafos <- function(url) {
 }
 
 # ------------------------------------------------------------------
+# Funcion 4: unir_parrafos
+# Une todos los parrafos de un data frame en un solo texto
+# ------------------------------------------------------------------
+unir_parrafos <- function(df_parrafos, separador = "\n") {
+  # Filtrar parrafos vacíos o NA
+  parrafos_validos <- df_parrafos %>%
+    filter(!is.na(parrafo) & parrafo != "")
+
+  # Unir todos los parrafos en un solo texto con saltos de linea
+  texto_unido <- paste(parrafos_validos$parrafo, collapse = separador)
+
+  return(texto_unido)
+}
+
+# ------------------------------------------------------------------
 # Paso 2: Definir la URL objetivo
 # ------------------------------------------------------------------
 url <- "https://www.lostiempos.com/actualidad/pais"
@@ -106,3 +121,83 @@ cat("Enlaces con texto mayor a ",min_carac," caracteres:", nrow(enlaces_filtrado
 print(head(enlaces_filtrados, 10))
 
 parrafos <- obtener_parrafos("https://www.lostiempos.com/actualidad/pais/20261115/super-nino-pone-prueba-capacidad-reaccion-bolivia")
+
+# ------------------------------------------------------------------
+# Paso 7: Ejecutar la funcion 4 - unir parrafos en un solo texto
+# ------------------------------------------------------------------
+texto_completo <- unir_parrafos(parrafos)
+
+cat("Total de parrafos obtenidos:", nrow(parrafos), "\n")
+cat("Longitud del texto unido:", nchar(texto_completo), "caracteres\n")
+cat("--- Primeros 500 caracteres del texto unido ---\n")
+cat(substr(texto_completo, 1, 500), "\n")
+
+# ------------------------------------------------------------------
+# Funcion 5: obtener_articulos_pagina
+# Recorre una pagina de listado y obtiene todos los articulos
+# con su titulo (texto del enlace) y texto completo (parrafos unidos)
+# ------------------------------------------------------------------
+obtener_articulos_pagina <- function(url_listado) {
+  # Obtener todos los enlaces de la pagina de listado
+  enlaces_df <- obtener_enlaces(url_listado)
+
+  # Filtrar solo enlaces validos que parezcan articulos
+  enlaces_articulos <- enlaces_df %>%
+    filter(!is.na(href) & href != "" & !grepl("^#", href)) %>%
+    filter(grepl("/actualidad/", href))
+  enlaces_articulos <- limpiar_enlaces(enlaces_articulos)
+
+  # Preparar data frame de resultados
+  resultados <- data.frame(
+    titulo = character(),
+    texto_completo = character(),
+    stringsAsFactors = FALSE
+  )
+
+  # Recorrer cada enlace de articulo
+  for (i in 1:nrow(enlaces_articulos)) {
+    href <- enlaces_articulos$href[i]
+
+    # Construir URL absoluta si es relativa
+    if (grepl("^/", href)) {
+      url_articulo <- paste0("https://www.lostiempos.com", href)
+    } else {
+      url_articulo <- href
+    }
+
+    # Obtener parrafos y unirlos en texto completo
+    parrafos <- tryCatch({
+      obtener_parrafos(url_articulo)
+    }, error = function(e) {
+      return(data.frame(parrafo = character(), stringsAsFactors = FALSE))
+    })
+
+    texto_completo <- unir_parrafos(parrafos)
+
+    # Usar el texto del enlace como titulo
+    titulo <- enlaces_articulos$texto[i]
+
+    # Agregar al resultado
+    resultados <- rbind(resultados, data.frame(
+      titulo = titulo,
+      texto_completo = texto_completo,
+      stringsAsFactors = FALSE
+    ))
+
+    cat("Procesado:", i, "de", nrow(enlaces_articulos), "-",
+        substr(titulo, 1, 60), "\n")
+  }
+
+  return(resultados)
+}
+
+# ------------------------------------------------------------------
+# Ejemplo de uso: procesar pagina 1 de actualidad/pais
+# ------------------------------------------------------------------
+url_pagina1 <- "https://www.lostiempos.com/actualidad/pais?page=1"
+
+articulos <- obtener_articulos_pagina(url_pagina1)
+
+cat("\n--- Resumen de articulos obtenidos ---\n")
+cat("Total de articulos:", nrow(articulos), "\n")
+print(head(articulos, 5))
