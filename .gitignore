@@ -1,0 +1,38 @@
+# Dependencias y build
+node_modules
+dist
+*.local
+.env
+.env.*
+!.env.example
+
+# Claves locales
+APIkeyOpenroute.txt
+funciones*.txt
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Editor / sistema
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+
+# InsForge & AI agent skills
+.insforge
+.agent
+.agents
+.augment
+.claude
+.cline
+.github/copilot*
+.kilocode
+.qoder
+.qwen
+.roo
+.trae
+.windsurf
