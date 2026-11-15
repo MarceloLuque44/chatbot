@@ -150,14 +150,26 @@ Alias directo de funciones: `https://94e9iaup.function2.insforge.app/<slug>`.
 
 ### 2. Variables de entorno (`.env`)
 
-Crear `WebScrappingR/.env` con:
+Crear un `.env` en la **raíz del proyecto** a partir de `.env.example`:
 
 ```ini
+# Frontend (Vite)
+VITE_INSFORGE_URL=https://94e9iaup.us-east.insforge.app
+VITE_INSFORGE_ANON_KEY=anon_<tu-clave-aqui>
+
+# Scripts R / edge functions
 INSFORGE_URL=https://94e9iaup.us-east.insforge.app
 INSFORGE_ANON_KEY=anon_<tu-clave-aqui>
+INSFORGE_FUNCTIONS_BASE_URL=https://94e9iaup.us-east.insforge.app/functions
+
+# Backend / OpenRouter
 OPENROUTER_API_KEY=sk-or-<tu-clave-openrouter>
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
 OPENROUTER_EMBED_MODEL=openai/text-embedding-3-small
+RAG_CHAT_MODEL=openai/gpt-4o-mini
 ```
+
+El frontend lee `VITE_INSFORGE_URL` y, opcionalmente, `VITE_INSFORGE_ANON_KEY`. Los scripts R usan `INSFORGE_URL` y `INSFORGE_ANON_KEY`; si no existe el `.env` de la raíz, siguen funcionando con `WebScrappingR/.env` como fallback.
 
 Obtener la clave anon:
 
@@ -165,7 +177,7 @@ Obtener la clave anon:
 npx -y @insforge/cli secrets get ANON_KEY
 ```
 
-> ⚠️ Nunca commitear `.env`. Agregalo a `.gitignore`.
+> ⚠️ Nunca commitear `.env`. Ya está incluido en `.gitignore`. Las claves de OpenRouter usadas por las edge functions se configuran como secretos en InsForge, no en el frontend.
 
 ### 3. Paquetes de R necesarios
 
@@ -205,7 +217,7 @@ Esto hará:
 
 ```r
 source("ScrappingLosTiempos.R")
-# La variable 'resultados' tiene data.frame(titulo, texto_completo)
+# La variable 'resultados' tiene data.frame(titulo, texto_completo, url)
 head(resultados)
 ```
 
@@ -213,14 +225,15 @@ head(resultados)
 
 ```r
 source("EnviarARAG.R")
-# El bloque if (sys.nframe() == 0) se ejecuta automáticamente
+# El bloque if (sys.nframe() == 0) se ejecuta al correr con Rscript
 ```
 
 ## Estructura de archivos
 
 ```
+.env                        # Configuración compartida frontend + R (no commitear)
 WebScrappingR/
-├── .env                    # Variables de entorno (no commitear)
+├── .env                    # Fallback opcional (no commitear)
 ├── .gitignore
 ├── EnviarARAG.R            # Script principal: envía datos a InsForge RAG
 ├── ScrappingLosTiempos.R   # Web scraping de Los Tiempos

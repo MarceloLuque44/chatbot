@@ -1,9 +1,17 @@
-const BASE_URL = (
-  (import.meta.env.VITE_INSFORGE_URL as string | undefined) ??
-  'https://94e9iaup.us-east.insforge.app'
-).replace(/\/+$/, '')
+const BASE_URL = (import.meta.env.VITE_INSFORGE_URL ?? '').trim().replace(/\/+$/, '')
+const ANON_KEY = (import.meta.env.VITE_INSFORGE_ANON_KEY ?? '').trim()
+
+if (!BASE_URL) {
+  throw new Error(
+    'Falta VITE_INSFORGE_URL. Copiá .env.example a .env y completá la URL del proyecto InsForge.',
+  )
+}
 
 const FUNCTIONS_URL = `${BASE_URL}/functions`
+
+function authHeaders(): Record<string, string> {
+  return ANON_KEY ? { Authorization: `Bearer ${ANON_KEY}` } : {}
+}
 
 export interface IngestFileResult {
   source: string
@@ -40,7 +48,7 @@ export interface AskResult {
 async function post<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${FUNCTIONS_URL}/${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
   })
 

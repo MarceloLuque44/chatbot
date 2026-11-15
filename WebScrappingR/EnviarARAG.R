@@ -41,8 +41,16 @@ localizar_archivo <- function(nombre) {
 }
 
 cargar_config <- function() {
-  env_file <- localizar_archivo(".env")
-  if (file.exists(env_file)) {
+  # El .env de la raíz tiene prioridad; WebScrappingR/.env queda como fallback.
+  if (file.exists(file.path("WebScrappingR", "EnviarARAG.R"))) {
+    # Ejecutando desde la raíz del proyecto
+    archivos_env <- c(".env", file.path("WebScrappingR", ".env"))
+  } else {
+    # Ejecutando desde WebScrappingR/ (por ejemplo, en RStudio)
+    archivos_env <- c(file.path("..", ".env"), ".env")
+  }
+  archivos_env <- unique(archivos_env)
+  for (env_file in archivos_env[file.exists(archivos_env)]) {
     lineas <- read_lines(env_file, skip_empty = TRUE)
     for (linea in lineas) {
       linea <- str_trim(linea)
@@ -75,16 +83,26 @@ config <- cargar_config()
 # ------------------------------------------------------------------
 # Paso 3: Construir clientes HTTP base para las funciones edge
 # ------------------------------------------------------------------
-# URLs de las funciones edge (según las proporcionadas y el patron del frontend)
-# api.ts usa: ${BASE_URL}/functions/${path}  ->  https://94e9iaup.us-east.insforge.app/functions/ingest
-ingest_url_candidates <- c(
-  "https://94e9iaup.function2.insforge.app/ingest",
-  "https://94e9iaup.us-east.insforge.app/functions/ingest"
-)
-ask_url_candidates <- c(
-  "https://94e9iaup.function2.insforge.app/ask",
-  "https://94e9iaup.us-east.insforge.app/functions/ask"
-)
+# URLs de las funciones edge derivadas de INSFORGE_URL.
+# Opcionalmente se pueden sobreescribir con INSFORGE_FUNCTIONS_BASE_URL,
+# INSFORGE_INGEST_URL o INSFORGE_ASK_URL.
+functions_base <- Sys.getenv("INSFORGE_FUNCTIONS_BASE_URL")
+if (!nzchar(functions_base)) {
+  functions_base <- paste0(sub("/+$", "", config$insforge_url), "/functions")
+}
+functions_base <- sub("/+$", "", functions_base)
+
+ingest_url_candidates <- unique(c(
+  Sys.getenv("INSFORGE_INGEST_URL"),
+  paste0(functions_base, "/ingest")
+))
+ingest_url_candidates <- ingest_url_candidates[nzchar(ingest_url_candidates)]
+
+ask_url_candidates <- unique(c(
+  Sys.getenv("INSFORGE_ASK_URL"),
+  paste0(functions_base, "/ask")
+))
+ask_url_candidates <- ask_url_candidates[nzchar(ask_url_candidates)]
 
 headers_base <- list(
   `Content-Type` = "application/json"
