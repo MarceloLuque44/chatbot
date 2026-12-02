@@ -110,13 +110,40 @@ Extrae artículos de la sección **actualidad/pais** de Los Tiempos.
 
 | Función | Qué hace |
 |---------|----------|
+| `normalizar_texto(texto, quitar_comillas = TRUE)` | Normaliza el texto extraído: decodifica entidades HTML, reemplaza comillas tipográficas y otros Unicode, elimina comillas dobles/simples y colapsa espacios |
+| `limpiar_espacios(texto)` | Alias de `normalizar_texto()` para el resto de las funciones |
 | `obtener_enlaces(url)` | Extrae todos los enlaces `<a>` de una página (texto + href) |
 | `limpiar_enlaces(df, min_caracteres)` | Filtra enlaces vacíos, anclas `#` y texto corto (< 40 chars por defecto) |
 | `obtener_parrafos(url)` | Extrae todos los elementos `<p>` de una URL |
 | `unir_parrafos(df_parrafos, separador)` | Une párrafos en un solo texto |
-| `obtener_articulos_pagina(url_listado)` | Recorre una página de listado y devuelve `data.frame(titulo, texto_completo)` |
+| `extraer_titulo(pagina)` | Obtiene el título desde el `<h1>` del artículo |
+| `extraer_fecha_publicacion(pagina)` | Lee `.date-publish` y normaliza la fecha |
+| `obtener_detalle_articulo(url)` | Extrae título, fecha y cuerpo en una sola descarga |
+| `obtener_todas_las_paginas(url_base)` | Recorre todas las páginas y acumula los artículos |
+| `obtener_articulos_pagina(url_listado)` | Recorre una página de listado y devuelve sus artículos |
 
-La variable `resultados` contiene los artículos listos para ingestar.
+`normalizar_texto()` se aplica al texto de los enlaces, a cada párrafo y, como red
+de seguridad, antes de enviar los documentos a `/ingest`. Reglas principales:
+
+- `“ ” « »` se convierten en comillas rectas y luego se eliminan, igual que `' '`.
+- Los apóstrofes dentro de una palabra se conservan (`O'Brien`, `d'Elia`).
+- `– —` pasan a `-`; `…` pasa a `...`; los espacios duros e invisibles se eliminan.
+- Se decodifican entidades HTML con nombre y numéricas (`&quot;`, `&#39;`, `&nbsp;`, `&amp;`, `&eacute;`, `&#241;`, `&#x2014;`, etc.).
+- Tabs, saltos redundantes y espacios múltiples se colapsan a un espacio simple.
+
+Para conservar las comillas rectas en lugar de eliminarlas:
+`normalizar_texto(texto, quitar_comillas = FALSE)`.
+
+
+La variable `resultados` contiene `data.frame(titulo, fecha_publicacion, texto_completo, url)`.
+El campo `texto_completo` empieza con:
+
+```text
+Título: <h1 del artículo>
+Fecha de publicación: DD/MM/AAAA HH:MM
+
+<cuerpo del artículo>
+```
 
 ### 2. `EnviarARAG.R`
 
@@ -199,26 +226,41 @@ npx -y @insforge/cli functions deploy ask --file functions/ask.ts
 
 ### Ejecutar el flujo completo
 
-Desde RStudio o consola R, dentro de `WebScrappingR/`:
+El punto de entrada recomendado es `inicio.R`, que scrapea **todas las páginas
+disponibles** del listado y luego ingesta los artículos en InsForge:
+
+```bash
+Rscript WebScrappingR/inicio.R
+```
+
+También funciona desde RStudio:
 
 ```r
-source("EnviarARAG.R")
+source("WebScrappingR/inicio.R")
 ```
 
 Esto hará:
 1. Cargar configuración desde `.env`
-2. Ejecutar `ScrappingLosTiempos.R` para obtener `resultados`
-3. Dividir cada artículo en chunks
-4. Enviar a `POST /ingest` (InsForge genera embeddings y guarda en pgvector)
-5. Hacer una pregunta de ejemplo a `POST /ask`
-6. Imprimir la respuesta y las fuentes en consola
+2. Recorrer todas las páginas de `actualidad/pais` (hoy son 36)
+3. Acumular todos los artículos en el data.frame `resultados`
+4. Enviar los documentos a `POST /ingest` en lotes de 20
+5. InsForge genera los embeddings y guarda todo en pgvector
+
+Para pruebas se puede limitar el recorrido y la ingesta:
+
+```powershell
+$env:RAG_MAX_PAGINAS="1"
+$env:RAG_MAX_ARTICULOS="2"
+$env:RAG_PAUSA_SEGUNDOS="0"
+Rscript WebScrappingR/inicio.R
+```
 
 ### Usar solo el scraping
 
 ```r
 source("ScrappingLosTiempos.R")
-# La variable 'resultados' tiene data.frame(titulo, texto_completo, url)
-head(resultados)
+# Al ejecutarlo directamente recorre todas las páginas:
+# resultados: data.frame(titulo, fecha_publicacion, texto_completo, url)
 ```
 
 ### Usar solo el envío a RAG
@@ -235,8 +277,9 @@ source("EnviarARAG.R")
 WebScrappingR/
 ├── .env                    # Fallback opcional (no commitear)
 ├── .gitignore
-├── EnviarARAG.R            # Script principal: envía datos a InsForge RAG
-├── ScrappingLosTiempos.R   # Web scraping de Los Tiempos
+├── inicio.R                # Punto de entrada: scraping completo + ingesta
+├── EnviarARAG.R            # Funciones de ingesta y consulta RAG
+├── ScrappingLosTiempos.R   # Web scraping de todas las páginas
 ├── EjWebScrapping.R        # Ejemplo básico de scraping con rvest
 ├── EjWebCrawling.R         # Ejemplo básico de crawling con rvest
 ├── EjEnlacesLosTiempos.R   # Ejemplo: extraer enlaces de Los Tiempos

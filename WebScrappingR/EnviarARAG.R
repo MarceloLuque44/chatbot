@@ -275,19 +275,34 @@ hacer_pregunta_rag <- function(pregunta, urls_ask = ask_url_candidates, headers 
 # Paso 8: Ejemplo de uso completo (ejecutar al correr el script)
 # ------------------------------------------------------------------
 if (sys.nframe() == 0) {
-  # Cargar resultados del scraping de Los Tiempos (temporal, se centralizara luego)
+  # Cargar funciones de scraping y recorrer todas las paginas disponibles
   source(localizar_archivo("ScrappingLosTiempos.R"))
 
-  if (!exists("resultados") || nrow(resultados) == 0) {
-    stop("No se obtuvieron resultados de ScrappingLosTiempos.R")
+  url_base <- "https://www.lostiempos.com/actualidad/pais"
+
+  max_paginas <- suppressWarnings(as.integer(Sys.getenv("RAG_MAX_PAGINAS")))
+  if (is.na(max_paginas) || max_paginas <= 0) max_paginas <- Inf
+
+  pausa_segundos <- suppressWarnings(as.numeric(Sys.getenv("RAG_PAUSA_SEGUNDOS")))
+  if (is.na(pausa_segundos) || pausa_segundos < 0) pausa_segundos <- 0.2
+
+  resultados <- obtener_todas_las_paginas(
+    url_base,
+    max_paginas = max_paginas,
+    pausa_segundos = pausa_segundos
+  )
+
+  if (nrow(resultados) == 0) {
+    stop("No se obtuvieron resultados del scraping de Los Tiempos")
   }
   if (!"url" %in% names(resultados)) {
     stop("ScrappingLosTiempos.R debe devolver una columna 'url' por articulo.")
   }
 
   # Preparar documentos para ingestar (uno por articulo, source = URL del articulo)
+  # normalizar_texto() se aplica de nuevo como red de seguridad.
   documentos <- data.frame(
-    text = resultados$texto_completo,
+    text = normalizar_texto(resultados$texto_completo),
     source = resultados$url,
     stringsAsFactors = FALSE
   )
