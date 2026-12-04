@@ -226,12 +226,11 @@ export default function App() {
     })
 
     try {
-      const result = await askQuestion(question)
+      const answer = await askQuestion(question, conversationId)
       updateMessage(conversationId, messageId, (message) => ({
         ...message,
         pending: false,
-        content: result.answer,
-        sources: result.sources,
+        content: answer,
       }))
     } catch (error) {
       updateMessage(conversationId, messageId, (message) => ({

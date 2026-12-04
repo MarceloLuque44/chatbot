@@ -1,3 +1,28 @@
+# Configuracion actual: n8n
+
+El frontend consulta el webhook de chat de n8n. Cada conversacion conserva su propio `sessionId`. La opcion de adjuntar archivos en el frontend todavia usa InsForge; no envia archivos al nuevo webhook.
+
+Los scripts R envian cada articulo scrapeado como archivo `.txt` multipart al webhook `N8N_INGEST_URL`. El texto incluye la URL de origen con el prefijo `Fuente:`; el webhook no garantiza que esta se conserve como metadato separado. La API no documenta una respuesta con resultados por documento, por lo que un HTTP exitoso solo confirma que el webhook respondio sin error HTTP.
+
+Para configurar R, agrega al archivo `.env` de la raiz (o al entorno):
+
+```ini
+N8N_INGEST_URL=https://proyectosautom.app.n8n.cloud/webhook/rag-ingest
+N8N_INGEST_HEADER=<nombre-exacto-del-header-configurado-en-n8n>
+N8N_INGEST_TOKEN=<token-privado>
+N8N_INGEST_TIMEOUT=300
+```
+
+No compartas ni subas el token al repositorio. Activa primero el flujo en n8n y confirma que acepte archivos de texto. Ejecuta `Rscript WebScrappingR/inicio.R`; opcionalmente configura `RAG_MAX_PAGINAS`, `RAG_MAX_ARTICULOS` y `RAG_PAUSA_SEGUNDOS` para limitar el recorrido. Si ocurre un timeout, verifica si el documento fue indexado antes de reintentarlo: el procesamiento puede haber continuado en n8n.
+
+Para consultas desde R, `hacer_pregunta_rag(pregunta, session_id)` usa n8n y devuelve `output`; reutiliza el mismo `session_id` para conservar la memoria. Opcionalmente se puede configurar `N8N_CHAT_URL`. El chat del frontend permite configurar `VITE_N8N_CHAT_URL` y requiere CORS habilitado en n8n.
+
+---
+
+> La documentacion siguiente describe la arquitectura anterior de InsForge y se conserva como referencia historica. No describe el flujo actual de los scripts R ni las consultas del frontend.
+
+> **Frontend actualizado:** las preguntas del chat se envían al webhook de n8n (`VITE_N8N_CHAT_URL`, opcional en `.env`). Cada conversación utiliza su propio `sessionId`, que se conserva en el historial local. El webhook debe permitir solicitudes CORS desde el dominio del frontend. La carga de archivos del frontend y los scripts R descritos abajo todavía utilizan InsForge; la API de n8n proporcionada solo cubre preguntas.
+
 # RAG con InsForge (CHATBOTnoticias) — Scripts R
 
 Sistema RAG mínimo sobre InsForge (pgvector + edge functions `ingest` y `ask`) con scripts en **R** para hacer web scraping de [Los Tiempos](https://www.lostiempos.com/) y enviar los datos al backend para que el RAG pueda responder preguntas sobre ellos.
@@ -196,7 +221,7 @@ OPENROUTER_EMBED_MODEL=openai/text-embedding-3-small
 RAG_CHAT_MODEL=openai/gpt-4o-mini
 ```
 
-El frontend lee `VITE_INSFORGE_URL` y, opcionalmente, `VITE_INSFORGE_ANON_KEY`. Los scripts R usan `INSFORGE_URL` y `INSFORGE_ANON_KEY`; si no existe el `.env` de la raíz, siguen funcionando con `WebScrappingR/.env` como fallback.
+Para las preguntas, el frontend usa `VITE_N8N_CHAT_URL` o el webhook predeterminado de n8n. La carga de archivos aún lee `VITE_INSFORGE_URL` y, opcionalmente, `VITE_INSFORGE_ANON_KEY`. Los scripts R usan `INSFORGE_URL` y `INSFORGE_ANON_KEY`; si no existe el `.env` de la raíz, siguen funcionando con `WebScrappingR/.env` como fallback.
 
 Obtener la clave anon:
 

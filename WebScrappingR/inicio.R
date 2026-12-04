@@ -1,4 +1,4 @@
-  # Punto de entrada: scraping de Los Tiempos + ingesta en InsForge
+  # Punto de entrada: scraping de Los Tiempos + ingesta en n8n
   #
   # Hace las dos cosas en una sola ejecución:
   #   1. Recorre todas las páginas del listado de actualidad/pais.
@@ -50,12 +50,12 @@ RAG_PAUSA_SEGUNDOS=0.2  # pausa entre páginas del listado
   # ------------------------------------------------------------------
   url_base <- "https://www.lostiempos.com/actualidad/pais"
   
-  max_paginas <- RAG_MAX_PAGINAS
+  max_paginas <- suppressWarnings(as.integer(Sys.getenv("RAG_MAX_PAGINAS")))
   if (is.na(max_paginas) || max_paginas <= 0) {
     max_paginas <- Inf
   }
   
-  pausa_segundos <- RAG_PAUSA_SEGUNDOS
+  pausa_segundos <- suppressWarnings(as.numeric(Sys.getenv("RAG_PAUSA_SEGUNDOS")))
   if (is.na(pausa_segundos) || pausa_segundos < 0) {
     pausa_segundos <- 0.2
   }
@@ -91,7 +91,7 @@ RAG_PAUSA_SEGUNDOS=0.2  # pausa entre páginas del listado
   ]
   documentos <- documentos[!duplicated(documentos$source), , drop = FALSE]
   
-  limite_articulos <- RAG_MAX_ARTICULOS
+  limite_articulos <- suppressWarnings(as.integer(Sys.getenv("RAG_MAX_ARTICULOS")))
   if (!is.na(limite_articulos) && limite_articulos > 0) {
     documentos <- head(documentos, limite_articulos)
   }
@@ -102,16 +102,5 @@ RAG_PAUSA_SEGUNDOS=0.2  # pausa entre páginas del listado
   
   message("Documentos listos para ingestar: ", nrow(documentos))
   
-  tamano_lote <- 20
-  for (inicio in seq(1, nrow(documentos), by = tamano_lote)) {
-    fin <- min(inicio + tamano_lote - 1, nrow(documentos))
-    lote <- documentos[inicio:fin, , drop = FALSE]
-  
-    message(
-      "Ingestando lote ", ceiling(inicio / tamano_lote),
-      " (", nrow(lote), " documentos)..."
-    )
-    ingestar_documentos(lote)
-  }
-  
-  message("Proceso finalizado. Documentos ingestados: ", nrow(documentos))
+  ingestar_documentos(documentos)
+  message("Proceso finalizado. Webhook completado para ", nrow(documentos), " documentos.")
