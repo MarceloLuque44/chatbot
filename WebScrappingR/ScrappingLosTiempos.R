@@ -313,7 +313,7 @@ obtener_detalle_articulo <- function(url, titulo_fallback = NA_character_) {
 # Recorre una pagina de listado ya descargada y obtiene todos los
 # articulos con titulo (h1), fecha de publicacion y texto completo
 # ------------------------------------------------------------------
-obtener_articulos_de_html <- function(pagina) {
+obtener_articulos_de_html <- function(pagina, max_articulos = Inf, urls_excluidas = character()) {
   # Obtener todos los enlaces de la pagina de listado ya descargada
   enlaces_df <- obtener_enlaces_de_html(pagina)
 
@@ -338,6 +338,7 @@ obtener_articulos_de_html <- function(pagina) {
 
   # Recorrer cada enlace de articulo
   for (i in seq_len(nrow(enlaces_articulos))) {
+    if (nrow(resultados) >= max_articulos) break
     href <- enlaces_articulos$href[i]
 
     # Construir URL absoluta si es relativa
@@ -346,6 +347,8 @@ obtener_articulos_de_html <- function(pagina) {
     } else {
       url_articulo <- href
     }
+
+    if (url_articulo %in% urls_excluidas) next
 
     titulo_enlace <- enlaces_articulos$texto[i]
 
@@ -436,7 +439,9 @@ obtener_siguiente_url <- function(pagina, url_actual) {
 # ------------------------------------------------------------------
 obtener_todas_las_paginas <- function(url_base,
                                       max_paginas = Inf,
-                                      pausa_segundos = 0.2) {
+                                      pausa_segundos = 0.2,
+                                      max_articulos = suppressWarnings(as.integer(Sys.getenv("RAG_MAX_ARTICULOS")))) {
+  if (length(max_articulos) != 1 || is.na(max_articulos) || max_articulos <= 0) max_articulos <- Inf
   url_base <- sub("\\?.*$", "", url_base)
   url_actual <- paste0(url_base, "?page=0")
 
@@ -485,7 +490,8 @@ obtener_todas_las_paginas <- function(url_base,
     }
 
     articulos_pagina <- tryCatch(
-      obtener_articulos_de_html(pagina),
+      obtener_articulos_de_html(pagina, max_articulos = max_articulos - nrow(resultados),
+                               urls_excluidas = resultados$url),
       error = function(e) {
         warning("No se pudieron extraer articulos de ", url_actual, ": ",
                 conditionMessage(e), call. = FALSE)
@@ -498,6 +504,11 @@ obtener_todas_las_paginas <- function(url_base,
       resultados <- resultados %>%
         filter(!is.na(url) & nzchar(url)) %>%
         distinct(url, .keep_all = TRUE)
+    }
+
+    if (nrow(resultados) >= max_articulos) {
+      message("Limite de articulos alcanzado (", max_articulos, ").")
+      break
     }
 
     siguiente <- obtener_siguiente_url(pagina, url_actual)

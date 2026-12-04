@@ -1,3 +1,75 @@
+# Uso de los scripts de R: paso a paso
+
+El script principal, `WebScrappingR/inicio.R`, obtiene artículos de la sección País de Los Tiempos y envía cada uno al webhook de ingesta de n8n. Necesitas R instalado, conexión a Internet y el flujo de n8n activo.
+
+## 1. Instalar los paquetes
+
+Una sola vez, ejecuta en la consola de R o RStudio:
+
+```r
+install.packages(c("httr2", "rvest", "dplyr", "jsonlite", "stringr", "readr", "curl", "tibble"))
+```
+
+## 2. Configurar el webhook
+
+En la raíz del proyecto, crea `.env` a partir de `.env.example` si aún no existe. Completa estas variables con los datos del webhook de ingesta:
+
+```ini
+N8N_INGEST_URL=https://proyectosautom.app.n8n.cloud/webhook/rag-ingest
+N8N_INGEST_HEADER=chatbot
+N8N_INGEST_TOKEN=<valor-secreto-de-la-credencial-en-n8n>
+N8N_INGEST_TIMEOUT=300
+```
+
+El encabezado debe coincidir con el campo **Name** de la credencial del webhook y el token con **Value**. Si tu webhook usa otros datos, reemplázalos. Mantén el token privado y no subas `.env` al repositorio. Reinicia la sesión de R después de cambiar la configuración: las variables de entorno ya definidas tienen prioridad.
+
+Para una primera prueba corta, puedes añadir al `.env`:
+
+```ini
+RAG_MAX_PAGINAS=1
+RAG_MAX_ARTICULOS=3
+RAG_PAUSA_SEGUNDOS=0.2
+```
+
+El recorrido se detiene al obtener el límite de artículos; si alguno falla, puede intentar otros enlaces para completar la cantidad. Sin los límites de páginas y artículos, el script intenta recorrer todas las páginas disponibles y enviar todos los artículos obtenidos.
+
+## 3. Ejecutar desde la terminal
+
+Abre una terminal en la raíz del proyecto y ejecuta:
+
+```powershell
+Rscript WebScrappingR/inicio.R
+```
+
+Si ya estás dentro de `WebScrappingR`, ejecuta `Rscript inicio.R`. Si no se reconoce `Rscript`, agrega R al PATH o utiliza la ruta completa a `Rscript.exe`.
+
+## 4. Ejecutar desde RStudio
+
+1. Abre `WebScrappingR/WebScrappingR.Rproj` en RStudio.
+2. Instala los paquetes y configura `.env` siguiendo los pasos anteriores.
+3. En la consola de RStudio, ejecuta:
+
+   ```r
+   source("inicio.R")
+   ```
+
+También puedes abrir `inicio.R` y pulsar **Source**. El directorio de trabajo debe ser `WebScrappingR` (como al abrir el proyecto) o la raíz del proyecto; desde esta última, usa `source("WebScrappingR/inicio.R")`. El script cambia el directorio de trabajo a `WebScrappingR` durante su ejecución.
+
+## 5. Revisar el resultado y consultar el chat
+
+La consola muestra el número de artículos encontrados y el envío de cada documento. Un HTTP exitoso confirma que el webhook respondió sin error, pero no garantiza por sí solo que el documento haya sido indexado. Si ocurre un timeout, revisa la ejecución en n8n y la indexación antes de reintentar.
+
+Para consultar el chat en RStudio después de ejecutar `inicio.R`, usa:
+
+```r
+respuesta <- hacer_pregunta_rag("¿Qué noticias recientes hay?", session_id = "mi-sesion")
+respuesta$output
+```
+
+Reutiliza el mismo `session_id` para conservar la conversación. En una sesión nueva, carga primero las funciones con `source("EnviarARAG.R")` desde `WebScrappingR`, o `source("WebScrappingR/EnviarARAG.R")` desde la raíz.
+
+---
+
 # Configuracion actual: n8n
 
 El frontend consulta el webhook de chat de n8n. Cada conversacion conserva su propio `sessionId`. La opcion de adjuntar archivos en el frontend todavia usa InsForge; no envia archivos al nuevo webhook.

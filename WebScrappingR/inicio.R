@@ -11,7 +11,7 @@
   #
   # Variables opcionales para pruebas:
 RAG_MAX_PAGINAS=2       # recorrer solo la primera página
-RAG_MAX_ARTICULOS=30     # ingestar solo los primeros 2 artículos
+RAG_MAX_ARTICULOS=15     # ingestar solo los primeros 2 artículos
 RAG_PAUSA_SEGUNDOS=0.2  # pausa entre páginas del listado
   
   # ------------------------------------------------------------------
